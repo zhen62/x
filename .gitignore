@@ -1,0 +1,16 @@
+# Python编译缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 模型权重（禁止提交到git）
+*.pt
+*.bin
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+
+# 日志、临时文件
+*.log
+*.tmp

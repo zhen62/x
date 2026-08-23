@@ -1,0 +1,8 @@
+torch==2.7.1
+torchaudio==2.7.1
+numpy==2.3.5
+psutil==7.2.2
+PyYAML==6.0.3
+wespeaker==0.0.1
+modelscope==1.39.0
+funasr==1.4.0

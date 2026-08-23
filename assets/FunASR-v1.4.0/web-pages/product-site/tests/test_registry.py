@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+
+import pytest
+
+
+SITE_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SITE_ROOT))
+
+from registry import deployment_pairs, load_registry, validate_registry  # noqa: E402
+
+
+REGISTRY = SITE_ROOT / 'data' / 'deployments.json'
+EXPECTED_IDS = {
+    'vllm',
+    'llama-cpp',
+    'audio-cpp',
+    'openai-api',
+    'realtime',
+    'containers',
+    'cpu-runtime',
+    'production',
+}
+
+
+@pytest.fixture
+def valid_registry():
+    return load_registry(REGISTRY)
+
+
+def test_checked_in_registry_is_valid(valid_registry):
+    assert validate_registry(valid_registry) == []
+
+
+def test_registry_has_all_product_routes(valid_registry):
+    assert {item['id'] for item in valid_registry['deployments']} == EXPECTED_IDS
+
+
+def test_language_pairs_have_identical_fields(valid_registry):
+    assert all(set(zh) == set(en) for zh, en in deployment_pairs(valid_registry))
+
+
+def test_audio_cpp_contract_tracks_merged_offline_runtime(valid_registry):
+    entry = next(item for item in valid_registry['deployments'] if item['id'] == 'audio-cpp')
+    llama_cpp = next(item for item in valid_registry['deployments'] if item['id'] == 'llama-cpp')
+
+    assert entry['maturity'] == 'community-verified'
+    assert entry['selector_rank'] > llama_cpp['selector_rank']
+    assert entry['tested'] == {
+        'funasr': 'Fun-ASR-Nano-2512',
+        'runtime': 'audio.cpp@1778b23a',
+        'verified': '2026-07-30',
+    }
+    assert entry['models'] == ['Fun-ASR-Nano-2512']
+    assert any('model_manager_v2.py install fun_asr_nano' in command for command in entry['commands']['install'])
+    build_command = next(command for command in entry['commands']['install'] if '--model-set custom' in command)
+    assert build_command.startswith('bash scripts/build_linux.sh ')
+    assert any('/v1/audio/transcriptions' in command for command in entry['commands']['smoke'])
+    assert any('/health' in command for command in entry['commands']['health'])
+    assert any('1778b23a5f6a4951c788e4bb0e7baa04f20012a2' in item['url'] for item in entry['evidence'])
+    assert any('ce72677f84900f0dc57f498ace253bfb3c9155b6' in item['url'] for item in entry['evidence'])
+    assert 'streaming' in entry['translations']['en']['primary_limitation'].lower()
+    assert 'timestamp' in entry['translations']['en']['primary_limitation'].lower()
+
+
+def test_production_entry_requires_evidence(valid_registry):
+    data = copy.deepcopy(valid_registry)
+    entry = next(item for item in data['deployments'] if item['maturity'] == 'production-verified')
+    del entry['evidence']
+
+    assert validate_registry(data) == [
+        f"{entry['id']}: production-verified entry requires evidence"
+    ]
+
+
+def test_production_entry_requires_verification_contract(valid_registry):
+    data = copy.deepcopy(valid_registry)
+    entry = next(item for item in data['deployments'] if item['maturity'] == 'production-verified')
+    del entry['tested']['verified']
+
+    assert validate_registry(data) == [
+        f"{entry['id']}: production-verified entry requires tested.verified"
+    ]
+
+
+def test_duplicate_route_is_rejected(valid_registry):
+    data = copy.deepcopy(valid_registry)
+    data['deployments'][1]['routes']['zh'] = data['deployments'][0]['routes']['zh']
+
+    errors = validate_registry(data)
+
+    assert any('duplicate route' in error for error in errors)
+
+
+def test_evidence_must_be_https(valid_registry):
+    data = copy.deepcopy(valid_registry)
+    data['deployments'][0]['evidence'][0]['url'] = 'http://example.com/evidence'
+
+    assert any('evidence URL must use https' in error for error in validate_registry(data))
+
+
+def test_benchmark_requires_reproducibility_fields(valid_registry):
+    data = copy.deepcopy(valid_registry)
+    entry = data['deployments'][0]
+    entry['benchmarks'] = [{
+        'model': 'Fun-ASR-Nano-2512',
+        'runtime': 'vLLM',
+        'hardware': 'NVIDIA GPU',
+    }]
+
+    errors = validate_registry(data)
+
+    assert any('benchmark 0 requires workload' in error for error in errors)
